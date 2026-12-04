@@ -4,6 +4,10 @@
 
 ## Phone ↔ Phone
 
+**Same Wi-Fi (preferred):** if both phones are on the same Wi-Fi, **Show QR** just listens on that network (no hotspot) and **Scan QR** connects straight to it with no Android Wi-Fi prompt. The Wi-Fi must allow device-to-device traffic (no guest / AP isolation).
+
+**No shared Wi-Fi:** the steps below use a temporary Android Local-Only Hotspot instead.
+
 1. On phone A, open LocalDrop and tap **Show QR**.
 2. Approve the Nearby Wi-Fi permission once. LocalDrop starts a temporary Android Local-Only Hotspot and displays a one-time QR code.
 3. On phone B, open LocalDrop and tap **Scan QR**.

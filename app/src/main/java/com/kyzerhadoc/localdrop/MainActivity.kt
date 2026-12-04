@@ -205,6 +205,18 @@ private fun LocalDropApp() {
                 }
             }
 
+            override fun onError(message: String) {
+                status = message
+                connected = false
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                if (page != "home") {
+                    page = "home"
+                    qrPayload = ""
+                    messages.clear()
+                    transfers.clear()
+                }
+            }
+
             override fun onQrReady(payload: String, ssid: String) {
                 qrPayload = payload
                 hotspotName = ssid
@@ -636,7 +648,7 @@ private fun HostQrPage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("Your hotspot is ready", color = MainText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text(if (hotspotName.startsWith("Same Wi-Fi")) "Ready on your Wi-Fi" else "Your hotspot is ready", color = MainText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Text(
             "Scan this code from the second phone to connect.",
             color = Muted,
@@ -685,7 +697,7 @@ private fun HostQrPage(
             lineHeight = 16.sp,
             modifier = Modifier.padding(top = 10.dp)
         )
-        TextButtonLike("Cancel hotspot", onCancel, modifier = Modifier.padding(top = 22.dp))
+        TextButtonLike("Cancel", onCancel, modifier = Modifier.padding(top = 22.dp))
     }
 }
 
@@ -943,6 +955,7 @@ private class LocalLanEngine(
 ) {
     interface Callbacks {
         fun onStatus(message: String, isConnected: Boolean)
+        fun onError(message: String)
         fun onQrReady(payload: String, ssid: String)
         fun onTextReceived(text: String)
         fun onPeerConnected(name: String)
@@ -1005,6 +1018,13 @@ private class LocalLanEngine(
         isJoining = false
         hostToken = UUID.randomUUID().toString()
         tokenConsumed = false
+
+        // Both phones on the same Wi-Fi: no hotspot needed, just listen on this network.
+        val lanIp = findWifiIpv4()
+        if (lanIp != null) {
+            startLanHost(lanIp)
+            return
+        }
         post { callbacks.onStatus("Starting a temporary local Wi-Fi hotspot…", false) }
 
         try {
@@ -1030,13 +1050,13 @@ private class LocalLanEngine(
                             Triple(ssid, passphrase, if (passphrase.isBlank()) "OPEN" else "WPA2")
                         }
                     } catch (error: Exception) {
-                        post { callbacks.onStatus("Could not read hotspot details: " + (error.message ?: "error"), false) }
+                        post { callbacks.onError("Could not read hotspot details: " + (error.message ?: "error")) }
                         cancelSession()
                         return
                     }
 
                     if (configuration.first.isBlank()) {
-                        post { callbacks.onStatus("Android did not provide a hotspot name. Try again.", false) }
+                        post { callbacks.onError("Android did not provide a hotspot name. Try again.") }
                         cancelSession()
                         return
                     }
@@ -1052,14 +1072,14 @@ private class LocalLanEngine(
                             post { callbacks.onQrReady(qr, configuration.first) }
                             acceptSinglePhone(server, token)
                         } catch (error: Exception) {
-                            post { callbacks.onStatus("Could not open LocalDrop connection: " + (error.message ?: "port busy"), false) }
+                            post { callbacks.onError("Could not open LocalDrop connection: " + (error.message ?: "port busy")) }
                             cancelSession()
                         }
                     }
                 }
 
                 override fun onStopped() {
-                    post { callbacks.onStatus("Android stopped the temporary hotspot.", false) }
+                    post { callbacks.onError("Android stopped the temporary hotspot.") }
                     cancelSession()
                 }
 
@@ -1075,11 +1095,107 @@ private class LocalLanEngine(
                 }
             }, mainHandler)
         } catch (error: SecurityException) {
-            post { callbacks.onStatus("Allow Nearby Wi-Fi permission and try again.", false) }
+            post { callbacks.onError("Allow Nearby Wi-Fi permission and try again.") }
             cancelSession()
         } catch (error: Exception) {
-            post { callbacks.onStatus("Hotspot error: " + (error.message ?: "unknown error"), false) }
+            post { callbacks.onError("Hotspot error: " + (error.message ?: "unknown error")) }
             cancelSession()
+        }
+    }
+
+    private fun wifiNetworks(): List<Network> {
+        val result = mutableListOf<Network>()
+        try {
+            for (network in connectivity.allNetworks) {
+                val caps = connectivity.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) result.add(network)
+            }
+        } catch (_: Exception) { }
+        return result
+    }
+
+    private fun findWifiIpv4(): String? {
+        for (network in wifiNetworks()) {
+            val link = try { connectivity.getLinkProperties(network) } catch (_: Exception) { null } ?: continue
+            for (address in link.linkAddresses) {
+                val ip = address.address
+                if (ip is java.net.Inet4Address && !ip.isLoopbackAddress && !ip.isLinkLocalAddress) {
+                    return ip.hostAddress
+                }
+            }
+        }
+        return null
+    }
+
+    private fun startLanHost(ip: String) {
+        val token = hostToken ?: return
+        val qr = QR_PREFIX + "|2|" + ip + "|" + token
+        io.execute {
+            try {
+                val server = ServerSocket()
+                server.reuseAddress = true
+                server.bind(InetSocketAddress(TCP_PORT), 2)
+                hostServer = server
+                post { callbacks.onQrReady(qr, "Same Wi-Fi • " + ip) }
+                acceptSinglePhone(server, token)
+            } catch (error: Exception) {
+                post { callbacks.onError("Could not open LocalDrop connection: " + (error.message ?: "port busy")) }
+                cancelSession()
+            }
+        }
+    }
+
+    private fun joinViaLan(info: JoinInfo) {
+        val ip = info.hostIp ?: return
+        post { callbacks.onStatus("Connecting to the other phone on this Wi-Fi…", false) }
+        io.execute {
+            val candidates = mutableListOf<Network?>()
+            candidates.addAll(wifiNetworks())
+            candidates.add(null)
+            for (network in candidates) {
+                if (closed || !isJoining) return@execute
+                val socket: Socket = try {
+                    val candidate: Socket = if (network != null) network.socketFactory.createSocket() else Socket()
+                    try {
+                        candidate.tcpNoDelay = true
+                        candidate.connect(InetSocketAddress(ip, TCP_PORT), 4_000)
+                        candidate
+                    } catch (error: Exception) {
+                        try { candidate.close() } catch (_: Exception) { }
+                        throw error
+                    }
+                } catch (_: Exception) {
+                    continue
+                }
+
+                try {
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                    val stream = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                    val encodedName = Base64.encodeToString(
+                        deviceName.toByteArray(StandardCharsets.UTF_8),
+                        Base64.URL_SAFE or Base64.NO_WRAP
+                    )
+                    stream.writeUTF("JOIN|" + info.token + "|" + encodedName)
+                    stream.flush()
+                    socket.soTimeout = 10_000
+                    val parts = input.readUTF().split("|", limit = 2)
+                    if (parts.size != 2 || parts[0] != "READY") {
+                        throw IOException("The QR has expired or was already used. Show a new QR on the other phone.")
+                    }
+                    socket.soTimeout = 0
+                    val remoteName = String(
+                        Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP),
+                        StandardCharsets.UTF_8
+                    )
+                    installConnection(socket, input, stream, remoteName)
+                    return@execute
+                } catch (error: Exception) {
+                    try { socket.close() } catch (_: Exception) { }
+                    post { callbacks.onError("Could not connect: " + (error.message ?: "try scanning again")) }
+                    return@execute
+                }
+            }
+            post { callbacks.onError("Could not reach the other phone at " + ip + ". Make sure both phones are on the same Wi-Fi (not a guest or isolated network) and try again.") }
         }
     }
 
@@ -1095,23 +1211,42 @@ private class LocalLanEngine(
         val ssid: String,
         val password: String,
         val security: String,
-        val token: String
+        val token: String,
+        val hostIp: String? = null
     )
 
     private fun parseQr(payload: String): JoinInfo? {
         return try {
-            val parts = payload.trim().split("|", limit = 6)
-            if (parts.size != 6 || parts[0] != QR_PREFIX || parts[1] != "1") return null
-            fun decode(value: String) = String(
-                Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP),
-                StandardCharsets.UTF_8
-            )
-            val ssid = decode(parts[2])
-            val pass = decode(parts[3])
-            val security = parts[4]
-            val token = parts[5]
-            if (ssid.isBlank() || token.length < 20 || security !in setOf("OPEN", "WPA2", "WPA3")) null
-            else JoinInfo(ssid, pass, security, token)
+            val text = payload.trim()
+            val head = text.split("|", limit = 3)
+            if (head.size < 3 || head[0] != QR_PREFIX) return null
+            when (head[1]) {
+                // v2: same Wi-Fi network. HADOC_LOCALDROP|2|<host ip>|<token>
+                "2" -> {
+                    val parts = text.split("|")
+                    if (parts.size != 4) return null
+                    val ip = parts[2]
+                    val token = parts[3]
+                    val validIp = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$").matches(ip)
+                    if (!validIp || token.length < 20) null else JoinInfo("", "", "OPEN", token, ip)
+                }
+                // v1: temporary local-only hotspot.
+                "1" -> {
+                    val parts = text.split("|", limit = 6)
+                    if (parts.size != 6) return null
+                    fun decode(value: String) = String(
+                        Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP),
+                        StandardCharsets.UTF_8
+                    )
+                    val ssid = decode(parts[2])
+                    val pass = decode(parts[3])
+                    val security = parts[4]
+                    val token = parts[5]
+                    if (ssid.isBlank() || token.length < 20 || security !in setOf("OPEN", "WPA2", "WPA3")) null
+                    else JoinInfo(ssid, pass, security, token)
+                }
+                else -> null
+            }
         } catch (_: Exception) {
             null
         }
@@ -1126,7 +1261,12 @@ private class LocalLanEngine(
 
         val info = parseQr(payload)
         if (info == null) {
-            post { callbacks.onStatus("This is not a valid HADOC LocalDrop QR code.", false) }
+            post { callbacks.onError("This is not a valid HADOC LocalDrop QR code.") }
+            return
+        }
+
+        if (info.hostIp != null) {
+            joinViaLan(info)
             return
         }
 
@@ -1174,14 +1314,14 @@ private class LocalLanEngine(
                         post { callbacks.onStatus("Hotspot connected • opening LocalDrop…", false) }
                         io.execute { connectToHost(matchingNetwork, info.token) }
                     } else {
-                        post { callbacks.onStatus("Android could not confirm the temporary Wi-Fi connection. Keep the hotspot connected and scan the QR again.", false) }
+                        post { callbacks.onError("Android could not confirm the temporary Wi-Fi connection. Keep the hotspot connected and scan the QR again.") }
                         unregisterWifiCallback()
                     }
                 }
 
                 override fun onLost(network: Network) {
                     if (activeSocket == null) {
-                        post { callbacks.onStatus("The temporary hotspot was lost. Try scanning again.", false) }
+                        post { callbacks.onError("The temporary hotspot was lost. Try scanning again.") }
                     }
                 }
             }
@@ -1189,7 +1329,7 @@ private class LocalLanEngine(
             connectivity.requestNetwork(request, callback, 45_000)
         } catch (error: Exception) {
             unregisterWifiCallback()
-            post { callbacks.onStatus("Could not request Wi-Fi connection: " + (error.message ?: "error"), false) }
+            post { callbacks.onError("Could not request Wi-Fi connection: " + (error.message ?: "error")) }
         }
     }
 
@@ -1226,13 +1366,13 @@ private class LocalLanEngine(
                 }
                 val network = connectedNetwork
                 if (network == null) {
-                    post { callbacks.onStatus("Could not join the hotspot. Open Wi-Fi settings and try again.", false) }
+                    post { callbacks.onError("Could not join the hotspot. Open Wi-Fi settings and try again.") }
                 } else {
                     connectToHost(network, info.token)
                 }
             }
         } catch (error: Exception) {
-            post { callbacks.onStatus("Could not join Wi-Fi: " + (error.message ?: "error"), false) }
+            post { callbacks.onError("Could not join Wi-Fi: " + (error.message ?: "error")) }
         }
     }
 
@@ -1271,7 +1411,7 @@ private class LocalLanEngine(
             installConnection(socket, input, stream, remoteName)
             socket = null
         } catch (error: Exception) {
-            post { callbacks.onStatus("Could not connect: " + (error.message ?: "try scanning again"), false) }
+            post { callbacks.onError("Could not connect: " + (error.message ?: "try scanning again")) }
             unregisterWifiCallback()
         } finally {
             try { socket?.close() } catch (_: Exception) {}
@@ -1365,7 +1505,7 @@ private class LocalLanEngine(
         val token = uri?.getQueryParameter("token")
         if (uri == null || (scheme != "http" && scheme != "https") || host.isNullOrBlank() ||
             token.isNullOrBlank() || token.length < 24) {
-            post { callbacks.onStatus("This is not a valid HADOC LocalDrop PC QR. Scan the QR shown in the Windows app.", false) }
+            post { callbacks.onError("This is not a valid HADOC LocalDrop PC QR. Scan the QR shown in the Windows app.") }
             return
         }
 
@@ -1428,7 +1568,7 @@ private class LocalLanEngine(
         pcHttpClient = null
         pcBaseUrl = null
         pcToken = null
-        post { callbacks.onStatus(message, false) }
+        post { callbacks.onError(message) }
     }
 
     /**
@@ -1516,7 +1656,7 @@ private class LocalLanEngine(
                             .build()
                         startPcConnection(baseUrl, scheme, authority, token)
                     } else {
-                        post { callbacks.onStatus("Android could not join ${info.ssid}. Check that Wi-Fi is enabled, the password is correct, and approve the Android Wi-Fi prompt.", false) }
+                        post { callbacks.onError("Android could not join ${info.ssid}. Check that Wi-Fi is enabled, the password is correct, and approve the Android Wi-Fi prompt.") }
                         pcMode = false
                         isJoining = false
                         pcHttpClient = null
@@ -1526,7 +1666,7 @@ private class LocalLanEngine(
 
                 override fun onLost(network: Network) {
                     if (pcMode) {
-                        post { callbacks.onStatus("The temporary router Wi-Fi connection was lost.", false) }
+                        post { callbacks.onError("The temporary router Wi-Fi connection was lost.") }
                         cancelSession()
                     }
                 }
@@ -1538,7 +1678,7 @@ private class LocalLanEngine(
             pcMode = false
             isJoining = false
             pcHttpClient = null
-            post { callbacks.onStatus("Could not request router Wi-Fi: " + (error.message ?: "check the Wi-Fi details"), false) }
+            post { callbacks.onError("Could not request router Wi-Fi: " + (error.message ?: "check the Wi-Fi details")) }
         }
     }
 
@@ -1599,7 +1739,7 @@ private class LocalLanEngine(
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         if (pcMode) {
                             post {
-                                callbacks.onStatus("PC connection closed. Scan the PC QR again to reconnect.", false)
+                                callbacks.onError("PC connection closed. Scan the PC QR again to reconnect.")
                                 cancelSession()
                             }
                         }
@@ -1609,7 +1749,7 @@ private class LocalLanEngine(
                         if (pcMode) {
                             val detail = error.message ?: "WebSocket connection failed"
                             post {
-                                callbacks.onStatus("PC live connection failed: $detail", false)
+                                callbacks.onError("PC live connection failed: $detail")
                                 cancelSession()
                             }
                         }
@@ -1619,7 +1759,7 @@ private class LocalLanEngine(
                 if (pcMode) {
                     val detail = error.message ?: "Could not reach the PC"
                     post {
-                        callbacks.onStatus("Could not connect to PC: $detail", false)
+                        callbacks.onError("Could not connect to PC: $detail")
                         cancelSession()
                     }
                 }
@@ -1838,7 +1978,7 @@ private class LocalLanEngine(
                 stream.flush()
             }
         } catch (error: Exception) {
-            post { callbacks.onStatus("Message could not be sent: " + (error.message ?: "error"), false) }
+            post { callbacks.onError("Message could not be sent: " + (error.message ?: "error")) }
         }
     }
 
@@ -1901,7 +2041,7 @@ private class LocalLanEngine(
                 }
                 post { callbacks.onTransferProgress(id, true, size, size, "Complete") }
             } catch (error: Exception) {
-                post { callbacks.onStatus("File transfer failed: " + (error.message ?: "connection lost"), false) }
+                post { callbacks.onError("File transfer failed: " + (error.message ?: "connection lost")) }
             } finally {
                 try { temp?.delete() } catch (_: Exception) {}
             }
@@ -1952,7 +2092,7 @@ private class LocalLanEngine(
             try { socket.close() } catch (_: Exception) {}
             if (wasCurrent && !closed) {
                 cancelSession()
-                post { callbacks.onStatus("Phone disconnected. Scan or show a new QR to reconnect.", false) }
+                post { callbacks.onError("Phone disconnected. Scan or show a new QR to reconnect.") }
             }
         }
     }
