@@ -1207,50 +1207,7 @@ private class LocalLanEngine(
         return QR_PREFIX + "|1|" + encode(ssid) + "|" + encode(password) + "|" + security + "|" + token
     }
 
-    private data class JoinInfo(
-        val ssid: String,
-        val password: String,
-        val security: String,
-        val token: String,
-        val hostIp: String? = null
-    )
-
-    private fun parseQr(payload: String): JoinInfo? {
-        return try {
-            val text = payload.trim()
-            val head = text.split("|", limit = 3)
-            if (head.size < 3 || head[0] != QR_PREFIX) return null
-            when (head[1]) {
-                // v2: same Wi-Fi network. HADOC_LOCALDROP|2|<host ip>|<token>
-                "2" -> {
-                    val parts = text.split("|")
-                    if (parts.size != 4) return null
-                    val ip = parts[2]
-                    val token = parts[3]
-                    val validIp = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$").matches(ip)
-                    if (!validIp || token.length < 20) null else JoinInfo("", "", "OPEN", token, ip)
-                }
-                // v1: temporary local-only hotspot.
-                "1" -> {
-                    val parts = text.split("|", limit = 6)
-                    if (parts.size != 6) return null
-                    fun decode(value: String) = String(
-                        Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP),
-                        StandardCharsets.UTF_8
-                    )
-                    val ssid = decode(parts[2])
-                    val pass = decode(parts[3])
-                    val security = parts[4]
-                    val token = parts[5]
-                    if (ssid.isBlank() || token.length < 20 || security !in setOf("OPEN", "WPA2", "WPA3")) null
-                    else JoinInfo(ssid, pass, security, token)
-                }
-                else -> null
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun parseQr(payload: String): JoinInfo? = LocalDropQr.parse(payload)
 
     fun joinFromQr(payload: String) {
         cancelSession()
