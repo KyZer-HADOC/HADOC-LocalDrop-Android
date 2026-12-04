@@ -55,6 +55,7 @@ class LocalDropQrTest {
         assertNull(LocalDropQr.parse("WRONG_PREFIX|1|" + ssid + "||OPEN|" + token))
         assertNull(LocalDropQr.parse("HADOC_LOCALDROP|1||" + encode("password123") + "|WPA2|" + token))
         assertNull(LocalDropQr.parse("HADOC_LOCALDROP|1|" + ssid + "||INVALID|" + token))
+        assertNull(LocalDropQr.parse("HADOC_LOCALDROP|1|" + ssid + "||WPA2|" + token))
         assertNull(LocalDropQr.parse("HADOC_LOCALDROP|1|" + ssid + "|" + encode("tiny") + "|WPA2|" + token))
         assertNull(LocalDropQr.parse("HADOC_LOCALDROP|3|" + ssid + "||OPEN|" + token))
     }
