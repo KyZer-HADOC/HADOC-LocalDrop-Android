@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
@@ -395,6 +396,13 @@ private fun LocalDropApp() {
 
     DisposableEffect(engine) {
         onDispose { engine.close() }
+    }
+
+    // A screen timeout during a long transfer lets Android sleep the Wi-Fi radio.
+    DisposableEffect(connected) {
+        val window = (context as? android.app.Activity)?.window
+        if (connected) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     LaunchedEffect(messages.size) {
@@ -1049,6 +1057,9 @@ private class LocalLanEngine(
     @Volatile private var pcWebSocket: WebSocket? = null
     @Volatile private var pcHttpClient: OkHttpClient? = null
     @Volatile private var pcPollTask: Runnable? = null
+    @Volatile private var pcWsAttempts = 0
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     @Volatile private var hostServer: ServerSocket? = null
@@ -1532,6 +1543,7 @@ private class LocalLanEngine(
             activeSocket = socket
             output = stream
         }
+        holdLocks()
         post {
             callbacks.onPeerConnected(remoteName)
             callbacks.onStatus("Connected • " + remoteName, true)
@@ -1757,52 +1769,7 @@ private class LocalLanEngine(
                 pcName = remotePcName
                 if (!pcMode) return@execute
 
-                val wsBase = if (scheme == "https") "wss://$authority" else "ws://$authority"
-                val socketRequest = Request.Builder()
-                    .url("$wsBase/ws?token=${Uri.encode(token)}")
-                    .build()
-
-                pcWebSocket = pcHttpClientOrDefault().newWebSocket(socketRequest, object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        if (!pcMode) {
-                            webSocket.close(1000, "Session ended")
-                            return
-                        }
-                        isJoining = false
-                        post {
-                            callbacks.onPeerConnected(pcName)
-                            callbacks.onStatus("Connected • $pcName", true)
-                        }
-                        startPcFilePolling()
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        try {
-                            val message = JSONObject(text)
-                            val body = message.optString("text")
-                            if (body.isNotBlank()) post { callbacks.onTextReceived(body) }
-                        } catch (_: Exception) { }
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        if (pcMode) {
-                            post {
-                                callbacks.onError("PC connection closed. Scan the PC QR again to reconnect.")
-                                cancelSession()
-                            }
-                        }
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) {
-                        if (pcMode) {
-                            val detail = error.message ?: "WebSocket connection failed"
-                            post {
-                                callbacks.onError("PC live connection failed: $detail")
-                                cancelSession()
-                            }
-                        }
-                    }
-                })
+                openPcWebSocket(scheme, authority, token)
             } catch (error: Exception) {
                 if (pcMode) {
                     val detail = error.message ?: "Could not reach the PC"
@@ -1813,6 +1780,112 @@ private class LocalLanEngine(
                 }
             }
         }
+    }
+
+    private fun holdLocks() {
+        try {
+            if (wifiLock == null) {
+                val wifi = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                wifiLock = wifi.createWifiLock(mode, "LocalDrop:wifi").apply { setReferenceCounted(false) }
+            }
+            if (wifiLock?.isHeld != true) wifiLock?.acquire()
+            if (wakeLock == null) {
+                val power = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalDrop:cpu")
+                    .apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld != true) wakeLock?.acquire(2 * 60 * 60 * 1000L)
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseLocks() {
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) { }
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) { }
+    }
+
+    private fun openPcWebSocket(scheme: String, authority: String, token: String) {
+        if (!pcMode) return
+        val wsBase = if (scheme == "https") "wss://$authority" else "ws://$authority"
+        val socketRequest = Request.Builder()
+            .url("$wsBase/ws?token=${Uri.encode(token)}")
+            .build()
+
+        pcWebSocket = pcHttpClientOrDefault().newWebSocket(socketRequest, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!pcMode) {
+                    webSocket.close(1000, "Session ended")
+                    return
+                }
+                pcWsAttempts = 0
+                holdLocks()
+                val first = isJoining
+                isJoining = false
+                post {
+                    if (first) callbacks.onPeerConnected(pcName)
+                    callbacks.onStatus("Connected • $pcName", true)
+                }
+                if (first) startPcFilePolling()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val message = JSONObject(text)
+                    val body = message.optString("text")
+                    if (body.isNotBlank()) post { callbacks.onTextReceived(body) }
+                } catch (_: Exception) { }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                try { webSocket.close(1000, null) } catch (_: Exception) { }
+                // The PC's Disconnect button closes with this reason; anything else is a drop.
+                val endedByPc = code == 1000 && reason == "Disconnected by PC"
+                onPcSocketLost(webSocket, endedByPc, reason.ifBlank { "connection closed" }, scheme, authority, token)
+            }
+
+            override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) {
+                val rejected = response?.code == 401 || response?.code == 403
+                onPcSocketLost(webSocket, rejected, error.message ?: "connection failed", scheme, authority, token)
+            }
+        })
+    }
+
+    /**
+     * A dropped live socket (Wi-Fi power save, a busy uplink during a big upload, a brief
+     * signal loss) must not end the whole session: file transfers use separate HTTP calls
+     * and the PC keeps the pairing, so just reopen the socket.
+     */
+    private fun onPcSocketLost(
+        webSocket: WebSocket,
+        endedByPc: Boolean,
+        detail: String,
+        scheme: String,
+        authority: String,
+        token: String
+    ) {
+        if (!pcMode || webSocket !== pcWebSocket) return
+        if (endedByPc) {
+            post {
+                callbacks.onError("The PC ended this connection. Scan the PC QR again to reconnect.")
+                cancelSession()
+            }
+            return
+        }
+        val attempt = ++pcWsAttempts
+        if (attempt > 20) {
+            post {
+                callbacks.onError("Lost the connection to the PC: $detail")
+                cancelSession()
+            }
+            return
+        }
+        post { callbacks.onStatus("Connection interrupted • reconnecting…", true) }
+        mainHandler.postDelayed({
+            if (pcMode && pcWebSocket === webSocket) {
+                io.execute { openPcWebSocket(scheme, authority, token) }
+            }
+        }, minOf(attempt * 1_000L, 5_000L))
     }
 
     private fun pcHttpClientOrDefault(): OkHttpClient = pcHttpClient ?: httpClient
@@ -2231,6 +2304,7 @@ private class LocalLanEngine(
         tokenConsumed = false
         isHost = false
         isJoining = false
+        releaseLocks()
     }
 
     private fun unregisterWifiCallback(callback: ConnectivityManager.NetworkCallback? = wifiNetworkCallback) {
