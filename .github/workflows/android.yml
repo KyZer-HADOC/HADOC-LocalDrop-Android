@@ -67,6 +67,36 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+      - name: Publish HADOC LocalDrop Android v2.0.0
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish HADOC LocalDrop v2.0.0'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          name: HADOC LocalDrop Android v2.0.0
+          body: |
+            ## HADOC LocalDrop Android v2.0.0
+
+            Major QR pairing update for Android-to-Android sharing.
+
+            - Added **Show QR → Same Wi-Fi / Hotspot** selection.
+            - Same Wi-Fi mode connects directly over the existing local network without creating a hotspot.
+            - Hotspot mode creates an Android Local-Only Hotspot for 4G/5G-to-4G/5G or other no-shared-Wi-Fi situations.
+            - The scanning phone asks for Android system approval before joining the temporary hotspot.
+            - Improved hotspot IP discovery with multiple fallbacks and retries.
+            - Added clearer handling when a Same Wi-Fi QR is scanned from another network.
+            - Added automated QR parser and protocol tests.
+
+            **Connection notes:** Wi-Fi must be enabled on both phones. The phones do not need to be connected to the same router for Hotspot mode. Local-Only Hotspot does not provide internet access.
+
+            **Testing status:** Automated unit tests and APK build passed. Real-device hotspot joining, chat, and file-transfer testing across different Android phones has not yet been completed.
+
+            **APK note:** This release APK is debug-signed and intended for initial testing.
+          files: |
+            HADOC-LocalDrop-Android.apk
+            SHA256SUMS.txt
+          draft: false
+          prerelease: false
+          generate_release_notes: true
       - name: Attach APK to version tag release
         if: startsWith(github.ref, 'refs/tags/') && github.ref_name != 'v1.0.5'
         uses: softprops/action-gh-release@v2
