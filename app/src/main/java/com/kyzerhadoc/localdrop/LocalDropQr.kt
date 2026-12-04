@@ -44,7 +44,7 @@ internal object LocalDropQr {
                     val token = parts[5]
                     if (ssid.isBlank() || token.length < MIN_TOKEN_LENGTH ||
                         security !in setOf("OPEN", "WPA2", "WPA3") ||
-                        (security != "OPEN" && password.isNotEmpty() && password.length !in 8..63)
+                        (security != "OPEN" && password.length !in 8..63)
                     ) null else JoinInfo(ssid, password, security, token)
                 }
 
