@@ -68,7 +68,7 @@ jobs:
           prerelease: false
           generate_release_notes: true
       - name: Publish HADOC LocalDrop Android v2.0.0
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish HADOC LocalDrop v2.0.0'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish HADOC LocalDrop v2.0.0')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.0.0
