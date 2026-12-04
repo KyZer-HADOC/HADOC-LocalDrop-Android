@@ -958,7 +958,14 @@ private class LocalLanEngine(
     private val io = Executors.newCachedThreadPool()
     private val outputLock = Any()
     private val sessionLock = Any()
-    private val deviceId = UUID.randomUUID().toString()
+    // Persisted so a reconnect after an app restart is recognised as the same phone
+    // instead of being rejected by the PC as a second device.
+    private val deviceId: String = appContext
+        .getSharedPreferences("localdrop", Context.MODE_PRIVATE)
+        .let { prefs ->
+            prefs.getString("device_id", null)
+                ?: UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
+        }
     private val deviceName = (Build.MODEL ?: "Android phone").take(40)
     private val transferIds = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() shl 8)
     private val httpClient = OkHttpClient.Builder()
@@ -1377,19 +1384,32 @@ private class LocalLanEngine(
         pcToken = token
         pcDownloadedFileIds.clear()
 
-        if (wifiSsid.isNotBlank()) {
+        post { callbacks.onStatus("Looking for your PC on this Wi-Fi…", false) }
+        io.execute {
+            // 1) Same-network case: if the phone can already reach the PC, connect straight
+            //    away with no Android Wi-Fi prompt.
+            val directClient = findReachablePcClient(baseUrl)
+            if (!pcMode || pcBaseUrl != baseUrl) return@execute
+            if (directClient != null) {
+                pcHttpClient = directClient
+                post { callbacks.onStatus("PC found • connecting…", false) }
+                startPcConnection(baseUrl, scheme, authority, token)
+                return@execute
+            }
+
+            // 2) Otherwise fall back to a temporary router connection from the QR.
+            if (wifiSsid.isBlank()) {
+                failPcJoin("Could not reach your PC at $host. Connect this phone to the same Wi-Fi as the PC and scan again. If it still fails, allow HADOC LocalDrop through Windows Firewall.")
+                return@execute
+            }
             if (wifiSecurity !in setOf("OPEN", "WPA2", "WPA3") ||
                 (wifiSecurity != "OPEN" && wifiPassword.length !in 8..63)) {
-                post { callbacks.onStatus("The PC QR contains invalid router Wi-Fi details. Update the Wi-Fi settings in the Windows app and create a new QR.", false) }
-                pcMode = false
-                isJoining = false
-                return
+                failPcJoin("The PC QR contains invalid router Wi-Fi details. Update the Wi-Fi settings in the Windows app and create a new QR.")
+                return@execute
             }
             if (Build.VERSION.SDK_INT < 29) {
-                post { callbacks.onStatus("Automatic temporary router connection requires Android 10 or newer. Connect to the same Wi-Fi manually and scan again.", false) }
-                pcMode = false
-                isJoining = false
-                return
+                failPcJoin("Could not reach your PC. Connect this phone to the same Wi-Fi manually and scan again (automatic Wi-Fi joining needs Android 10+).")
+                return@execute
             }
             post { callbacks.onStatus("Requesting temporary connection to ${wifiSsid}… Approve Android's Wi-Fi prompt.", false) }
             requestPcWifiNetwork(
@@ -1399,12 +1419,51 @@ private class LocalLanEngine(
                 authority,
                 token
             )
-        } else {
-            // Backward compatibility with older desktop QR codes: these work
-            // when the phone is already on the same local network as the PC.
-            post { callbacks.onStatus("Connecting over the current Wi-Fi network…", false) }
-            startPcConnection(baseUrl, scheme, authority, token)
         }
+    }
+
+    private fun failPcJoin(message: String) {
+        pcMode = false
+        isJoining = false
+        pcHttpClient = null
+        pcBaseUrl = null
+        pcToken = null
+        post { callbacks.onStatus(message, false) }
+    }
+
+    /**
+     * Probes the PC's /api/health over each connected Wi-Fi network (then the default
+     * network). Binding to the Wi-Fi network matters: when the router has no internet,
+     * Android otherwise sends private-IP traffic over mobile data and it never arrives.
+     * Returns an HTTP client bound to the network that reached the PC, or null.
+     */
+    private fun findReachablePcClient(baseUrl: String): OkHttpClient? {
+        val candidates = mutableListOf<Network?>()
+        try {
+            for (network in connectivity.allNetworks) {
+                val caps = connectivity.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) candidates.add(network)
+            }
+        } catch (_: Exception) { }
+        candidates.add(null)
+
+        for (network in candidates) {
+            if (!pcMode) return null
+            val probeBuilder = httpClient.newBuilder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.SECONDS)
+            if (network != null) probeBuilder.socketFactory(network.socketFactory)
+            try {
+                val request = Request.Builder().url("$baseUrl/api/health").get().build()
+                val reachable = probeBuilder.build().newCall(request).execute().use { it.isSuccessful }
+                if (reachable) {
+                    val finalBuilder = httpClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS)
+                    if (network != null) finalBuilder.socketFactory(network.socketFactory)
+                    return finalBuilder.build()
+                }
+            } catch (_: Exception) { }
+        }
+        return null
     }
 
     private fun requestPcWifiNetwork(
