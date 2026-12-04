@@ -4,6 +4,13 @@
 
 ## Phone ↔ Phone
 
+**Show QR** asks how the other phone should connect:
+
+- **Same Wi-Fi** – both phones are on the same Wi-Fi. This phone just listens on that network and **Scan QR** connects straight to it with no Android prompt. The Wi-Fi must allow device-to-device traffic (no guest / AP isolation).
+- **Hotspot** – for mobile data (4G/5G) or when there is no shared Wi-Fi. This phone starts a temporary Android Local-Only Hotspot and the other phone joins it after approving Android's Wi-Fi prompt. Wi-Fi must be switched on (it does not need to be connected).
+
+Steps for the hotspot option:
+
 1. On phone A, open LocalDrop and tap **Show QR**.
 2. Approve the Nearby Wi-Fi permission once. LocalDrop starts a temporary Android Local-Only Hotspot and displays a one-time QR code.
 3. On phone B, open LocalDrop and tap **Scan QR**.
