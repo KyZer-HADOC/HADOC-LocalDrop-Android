@@ -97,6 +97,33 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+      - name: Publish HADOC LocalDrop Android v2.0.1
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish HADOC LocalDrop v2.0.1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.1
+          name: HADOC LocalDrop Android v2.0.1
+          body: |
+            ## HADOC LocalDrop Android v2.0.1
+
+            Stability update for sending files to the Windows PC.
+
+            - File transfers no longer end the session: the live connection reconnects automatically after a drop.
+            - The app now notices when the PC's own Disconnect button is used.
+            - Keeps Wi-Fi and CPU awake and the screen on while connected, so long transfers are not cut off by power saving.
+            - The activity is no longer restarted by more configuration changes (dark mode, font size), which used to close the session.
+
+            Pair with HADOC LocalDrop for Windows v2.0.1.
+
+            **Testing status:** Automated unit tests and APK build passed. Real-device testing across different Android phones has not yet been completed.
+
+            **APK note:** This release APK is debug-signed and intended for initial testing.
+          files: |
+            HADOC-LocalDrop-Android.apk
+            SHA256SUMS.txt
+          draft: false
+          prerelease: false
+          generate_release_notes: true
       - name: Attach APK to version tag release
         if: startsWith(github.ref, 'refs/tags/') && github.ref_name != 'v1.0.5'
         uses: softprops/action-gh-release@v2
