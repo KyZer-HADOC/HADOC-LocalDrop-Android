@@ -37,7 +37,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk HADOC-LocalDrop-Android.apk
           sha256sum HADOC-LocalDrop-Android.apk > SHA256SUMS.txt
       - name: Publish v1.0.5 GitHub Release
-        if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish HADOC LocalDrop Android v1.0.5')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.5
