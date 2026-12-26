@@ -124,6 +124,29 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+      - name: Publish HADOC LocalDrop Android v2.0.2
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish HADOC LocalDrop Android v2.0.2')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.2
+          name: HADOC LocalDrop Android v2.0.2
+          body: |
+            ## HADOC LocalDrop Android v2.0.2
+
+            Promo rewards update.
+
+            - Added a native **Promo** button to the app top bar.
+            - Shows promo code **LDrop-1367** for **180 Gems**.
+            - Includes Copy Code and Redeem Gems actions linking to the KyZer Gems shop.
+            - Preserves existing QR pairing, chat, and file-transfer behaviour.
+
+            **APK note:** This workflow creates a debug-signed APK for installation/testing.
+          files: |
+            HADOC-LocalDrop-Android.apk
+            SHA256SUMS.txt
+          draft: false
+          prerelease: false
+          generate_release_notes: true
       - name: Attach APK to version tag release
         if: startsWith(github.ref, 'refs/tags/') && github.ref_name != 'v1.0.5'
         uses: softprops/action-gh-release@v2

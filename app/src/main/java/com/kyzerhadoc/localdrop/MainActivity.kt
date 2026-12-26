@@ -2,6 +2,8 @@ package com.kyzerhadoc.localdrop
 
 import android.Manifest
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -67,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -135,6 +139,9 @@ private val AccentLight = Color(0xFFFF7C87)
 private val Muted = Color(0xFF97A4B7)
 private val MainText = Color(0xFFF6F7FA)
 private val Success = Color(0xFF4BD49A)
+private const val PROMO_CODE = "LDrop-1367"
+private const val PROMO_GEMS = 180
+private const val PROMO_SHOP_URL = "https://kyzerhadoc.netlify.app/shop.html"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,6 +194,7 @@ private fun LocalDropApp() {
     var peerName by remember { mutableStateOf("Nearby phone") }
     var draft by remember { mutableStateOf("") }
     var pendingAction by remember { mutableStateOf("") }
+    var showPromoDialog by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<ChatEntry>() }
     val transfers = remember { mutableStateMapOf<Long, TransferUi>() }
     val listState = rememberLazyListState()
@@ -425,8 +433,27 @@ private fun LocalDropApp() {
                 page = "home"
                 qrPayload = ""
                 connected = false
-            }
+            },
+            onPromo = { showPromoDialog = true }
         )
+
+        if (showPromoDialog) {
+            PromoDialog(
+                onDismiss = { showPromoDialog = false },
+                onCopyCode = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("LocalDrop promo code", PROMO_CODE))
+                    Toast.makeText(context, "Promo code copied", Toast.LENGTH_SHORT).show()
+                },
+                onRedeem = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PROMO_SHOP_URL)))
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Could not open the Gems shop", Toast.LENGTH_LONG).show()
+                    }
+                }
+            )
+        }
 
         when (page) {
             "home" -> HomePage(
@@ -500,7 +527,8 @@ private fun TopBar(
     connected: Boolean,
     peerName: String,
     showBack: Boolean,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onPromo: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -528,6 +556,16 @@ private fun TopBar(
                 letterSpacing = 1.1.sp
             )
         }
+        Button(
+            onClick = onPromo,
+            modifier = Modifier.height(34.dp),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF463817))
+        ) {
+            Text("Promo", color = Color(0xFFFFD778), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.size(8.dp))
         Icon(
             imageVector = Icons.Default.Wifi,
             contentDescription = null,
@@ -639,6 +677,72 @@ private fun HomePage(
             modifier = Modifier.padding(top = 20.dp)
         )
     }
+}
+
+
+@Composable
+private fun PromoDialog(
+    onDismiss: () -> Unit,
+    onCopyCode: () -> Unit,
+    onRedeem: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AppPanel,
+        title = {
+            Text("💎 LocalDrop Promo", color = MainText, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Your app reward is ready to redeem.", color = Muted, fontSize = 12.sp)
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                    colors = CardDefaults.cardColors(containerColor = AppPanel2),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("PROMO CODE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(PROMO_CODE, color = AccentLight, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14281F)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("+$PROMO_GEMS GEMS", color = Success, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("HADOC LocalDrop reward", color = Color(0xFFB8D9C7), fontSize = 10.sp)
+                    }
+                }
+                Text(
+                    "Sign in to your KyZer account on the shop page, then redeem this code to claim your Gems.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 14.dp)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onRedeem,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent)
+            ) { Text("Redeem Gems ↗", fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCopyCode) { Text("Copy Code", color = AccentLight) }
+                TextButton(onClick = onDismiss) { Text("Close", color = Muted) }
+            }
+        }
+    )
 }
 
 @Composable

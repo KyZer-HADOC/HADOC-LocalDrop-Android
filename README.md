@@ -63,3 +63,8 @@ APK output: `app/build/outputs/apk/debug/app-debug.apk`.
 
 GitHub Actions builds the debug APK on every push to main and publishes versioned releases.
 
+
+
+## Promo rewards
+
+Tap **Promo** in the app top bar to view the LocalDrop reward code `LDrop-1367` for **180 Gems**. Copy the code or open the KyZer Gems shop to redeem it after signing in.
